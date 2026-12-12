@@ -121,7 +121,7 @@ async function handler(req: Request): Promise<Response> {
   let slug = "";
   try {
     const body = (await req.json()) as { slug?: unknown };
-    slug = String(body?.slug ?? "");
+    slug = typeof body?.slug === "string" ? body.slug : "";
   } catch {
     return json({ error: "Malformed request." }, 400);
   }
@@ -131,6 +131,12 @@ async function handler(req: Request): Promise<Response> {
 
   const repo = process.env.UO_ONBOARDING_REPO ?? "unorthodox-digital/uo-onboarding";
   const branch = process.env.UO_ONBOARDING_BRANCH ?? "main";
+
+  // The Git branch and the progress store must describe the same environment.
+  const production = process.env.VERCEL_ENV === "production";
+  if (production !== (branch === "main")) {
+    return json({ error: "Use the production library for published pages. Check the branch configuration." }, 403);
+  }
 
   try {
     // Pin the head once and read everything at it, so a publish landing
@@ -154,20 +160,26 @@ async function handler(req: Request): Promise<Response> {
     if (pageFiles.length === 0) return json({ error: `No page found at /${slug}/.` }, 404);
 
     const manifestNode = (tree.tree ?? []).find((e: any) => e.path === MANIFEST);
-    let manifest: ManifestEntry[] = [];
-    if (manifestNode) {
-      const blob = await gh("GET", `/repos/${repo}/git/blobs/${manifestNode.sha}`, token);
-      // GitHub wraps base64 across lines; strip the whitespace before decoding.
-      // Decode through bytes rather than atob's latin1 string, or a client name
-      // with an accent comes back mangled and gets written back that way.
-      const bytes = Uint8Array.from(
-        atob(String(blob.content).replace(/\s+/g, "")),
-        (ch) => ch.charCodeAt(0),
-      );
-      const parsed = JSON.parse(new TextDecoder().decode(bytes));
-      if (Array.isArray(parsed)) manifest = parsed;
+    // Never rebuild a missing or unreadable library as an empty list.
+    if (manifestNode?.type !== "blob" || !manifestNode.sha) {
+      return json({ error: "The page list is unavailable. Reload the library." }, 409);
     }
-    const remaining = manifest.filter((entry) => entry?.slug !== slug);
+    const blob = await gh("GET", `/repos/${repo}/git/blobs/${manifestNode.sha}`, token);
+    const bytes = Uint8Array.from(
+      atob(String(blob.content).replace(/\s+/g, "")),
+      (ch) => ch.charCodeAt(0),
+    );
+    const manifest: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    if (
+      !Array.isArray(manifest) ||
+      !manifest.every((entry: ManifestEntry) => typeof entry?.slug === "string" && entry.slug.length > 0)
+    ) {
+      return json({ error: "The page list is invalid. No changes were made." }, 409);
+    }
+    const remaining = manifest.filter((entry) => entry.slug !== slug);
+    if (remaining.length !== manifest.length - 1) {
+      return json({ error: "Expected one matching page. Reload the library." }, 409);
+    }
 
     // sha: null removes a path the inherited base_tree still carries.
     const entries: any[] = pageFiles.map((path) => ({
@@ -204,7 +216,7 @@ async function handler(req: Request): Promise<Response> {
     // Only after the commit lands. Clearing first would orphan the progress of
     // a live page if the commit then failed. Must match the pathname scheme in
     // api/state/[slug].ts, or this deletes nothing.
-    const env = process.env.VERCEL_ENV === "production" ? "production" : "preview";
+    const env = production ? "production" : "preview";
     try {
       await del(`state/${env}/${slug}.json`);
     } catch (err) {
