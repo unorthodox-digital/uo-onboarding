@@ -1,7 +1,7 @@
 (() => {
   const slug = location.pathname.split("/").filter(Boolean)[0];
   const endpoint = "/api/state/" + slug;
-  let locked = true;
+  let credentialLoaded = false;
   let credential = null;
   let savingToken = false;
   let credentialVersion = 0;
@@ -47,9 +47,9 @@
         : "Saved";
       control.summary.textContent = "••••" + (credential.last4 || "") + " · " + label;
     } else {
-      control.input.readOnly = locked || savingToken;
-      control.button.textContent = locked ? "Enter access code" : savingToken ? "Saving…" : "Save token";
-      control.button.disabled = savingToken;
+      control.input.readOnly = !credentialLoaded || savingToken;
+      control.button.textContent = !credentialLoaded ? "Loading…" : savingToken ? "Saving…" : "Save token";
+      control.button.disabled = !credentialLoaded || savingToken;
     }
   }
 
@@ -58,8 +58,7 @@
   }
 
   async function saveCredential(control) {
-    if (locked) return unlock();
-    if (savingToken || credential) return;
+    if (!credentialLoaded || savingToken || credential) return;
     const token = control.input.value.trim();
     if (!token) {
       control.error.textContent = "Paste your CAPI token first.";
@@ -78,12 +77,6 @@
         body: JSON.stringify({ token }),
       });
       const data = await response.json();
-      if (response.status === 403) {
-        control.input.value = "";
-        locked = true;
-        notice("Read only · Enter access code to save progress");
-        return;
-      }
       if (data.credential && (response.ok || response.status === 409)) {
         credential = data.credential;
         return;
@@ -129,7 +122,6 @@
       };
       controls.set(root, control);
       control.button.addEventListener("click", () => saveCredential(control));
-      control.input.addEventListener("click", () => { if (locked) unlock(); });
       updateControl(root);
     }
   }
@@ -143,47 +135,17 @@
       document.body.append(panel);
     }
     panel.textContent = text;
-    panel.onclick = locked ? unlock : () => location.reload();
+    panel.onclick = () => location.reload();
   }
-  async function unlock() {
-    const code = prompt("Enter the access code your team sent for this starter pack.");
-    if (!code) return;
-    try {
-      const response = await fetch(endpoint, {
-        method: "POST", headers: { "content-type": "application/json", "x-pack-action": "unlock" },
-        body: JSON.stringify(code.trim()),
-      });
-      if (response.ok) return location.reload();
-    } catch {}
-    notice("Could not unlock. Check your code and try again.");
-  }
-  document.addEventListener("beforeinput", event => {
-    if (locked) {
-      event.preventDefault();
-      notice("Enter access code to edit and save");
-    }
-  }, true);
-
-  window.packReady = () => !locked;
   window.packFetch = async (url, options) => {
-    const saving = options.method === "PUT";
     const version = credentialVersion;
     try {
       const response = await fetch(url, options);
-      if (response.status === 403) {
-        if (!locked) return location.reload();
-        locked = true;
-        credential = null;
-        updateControls();
-        notice(saving ? "Changes not saved. Enter access code to reload." : "Read only · Enter access code to save progress");
-      } else if (!response.ok) {
-        throw new Error();
-      } else {
-        locked = false;
-        if (url === endpoint && !savingToken && version === credentialVersion) {
-          const data = await response.clone().json();
-          credential = data.credential || null;
-        }
+      if (!response.ok) throw new Error();
+      if (url === endpoint && !savingToken && version === credentialVersion) {
+        const data = await response.clone().json();
+        credential = data.credential || null;
+        credentialLoaded = true;
         updateControls();
       }
       return response;

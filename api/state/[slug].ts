@@ -1,4 +1,4 @@
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { open, protect } from "../../lib/credentials.ts";
 import { get, put, BlobPreconditionFailedError } from "@vercel/blob";
 
@@ -80,6 +80,16 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
+function isTeam(req: Request): boolean {
+  const password = process.env.LIBRARY_PASSWORD;
+  if (!password) return false;
+  const cookie = (req.headers.get("cookie") || "").split(";")
+    .map(part => part.trim()).find(part => part.startsWith("uo_lib="))?.slice("uo_lib=".length) || "";
+  const actual = Buffer.from(cookie);
+  const expected = Buffer.from(createHash("sha256").update(password).digest("hex"));
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
 /**
  * Vercel routes a request to the named export matching its method. A default
  * export would get the Node (req, res) signature instead, and a returned
@@ -93,53 +103,22 @@ async function handler(req: Request): Promise<Response> {
     "";
   if (!SLUG_RE.test(slug)) return json({ error: "invalid slug" }, 400);
 
-  const pack = slug.replace(/--(delivery|launch)$/, "");
-  const scope = pathFor(pack);
   const action = req.headers.get("x-pack-action");
-  const password = process.env.LIBRARY_PASSWORD;
-  const access = process.env.PACK_ACCESS_KEY;
-  if (!access || access.length < 32) return json({ error: "Access unavailable" }, 503);
-  const sign = (input: string) => createHmac("sha256", access).update(scope + ":" + input).digest("base64url");
-  const equal = (a: string, b: string) => {
-    const left = Buffer.from(a), right = Buffer.from(b);
-    return left.length === right.length && timingSafeEqual(left, right);
-  };
-  const cookies = (req.headers.get("cookie") || "").split(/;\s*/);
-  const cookie = (name: string) => cookies.find(item => item.startsWith(name + "="))?.slice(name.length + 1) || "";
-  const team = password && equal(cookie("uo_lib"), createHash("sha256").update(password).digest("hex"));
-  const name = "__Host-pack-" + pack;
-  const today = Math.floor(Date.now() / 86400000);
-  const invite = (day: number) => sign("invite:" + day).slice(0, 20);
-  const denied = () => json({ error: "Access required" }, 403);
   if (req.method !== "GET" && (req.headers.get("sec-fetch-site") === "cross-site" ||
-      !req.headers.get("content-type")?.startsWith("application/json"))) return denied();
-
-  if (req.method === "POST" && action === "unlock") {
-    const raw = await req.text();
-    if (raw.length > 128) return denied();
-    let supplied;
-    try { supplied = JSON.parse(raw); } catch { return denied(); }
-    if (typeof supplied !== "string") return denied();
-    let valid = false;
-    for (let days = 0; days < 7; days++) {
-      valid = equal(supplied.trim(), invite(today - days)) || valid;
-    }
-    if (!valid) return denied();
-    const lifetime = 30 * 86400;
-    const expires = String(Date.now() + lifetime * 1000);
-    const res = json({ ok: true });
-    res.headers.set("set-cookie", name + "=" + expires + "." + sign(expires) +
-      "; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=" + lifetime);
-    return res;
+      !req.headers.get("content-type")?.startsWith("application/json"))) {
+    return json({ error: "Request not allowed" }, 403);
   }
-  if (req.method === "POST" && action !== "submit-token") {
-    if (!team) return denied();
-    if (action === "invite") return json({ code: invite(today) });
-    if (action !== "copy" && action !== "replace-token") return denied();
-  } else {
-    if (action && !(req.method === "POST" && action === "submit-token")) return denied();
-    const [expiry, signature] = cookie(name).split(".");
-    if (!team && !(Number(expiry) > Date.now() && equal(signature || "", sign(expiry)))) return denied();
+  // Clients use the public onboarding link for ordinary progress, signing and
+  // the first token submission. Reading or replacing the token requires the
+  // signed-in team library, regardless of the caller's page or other cookies.
+  if (req.method === "POST") {
+    if (action === "copy" || action === "replace-token") {
+      if (!isTeam(req)) return json({ error: "Team access required" }, 403);
+    } else if (action !== "submit-token") {
+      return json({ error: "Unsupported operation" }, 405);
+    }
+  } else if (action || (req.method !== "GET" && req.method !== "PUT")) {
+    return json({ error: "Unsupported operation" }, 405);
   }
 
   const pathname = pathFor(slug);
@@ -157,7 +136,6 @@ async function handler(req: Request): Promise<Response> {
     return json({ token: storedToken(current, pathname) });
   }
   if (req.method === "GET") return progress(current, pathname);
-  if (req.method !== "PUT" && req.method !== "POST") return json({ error: "Unsupported operation" }, 405);
 
   const raw = await req.text();
   if (new TextEncoder().encode(raw).length > MAX_BODY_BYTES) {

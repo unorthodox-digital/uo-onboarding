@@ -25,7 +25,6 @@ for (const entry of readdirSync(dir, { withFileTypes: true })) {
     .replaceAll(/localStorage\.setItem\(this\.storeKey\(\), JSON\.stringify\(\{ (?:done: done, )?fields: fields \}\)\)/g, "localStorage.removeItem(this.storeKey())")
     .replaceAll(/localStorage\.getItem\(this\.dStoreKey\(\)\)/g, "localStorage.removeItem(this.dStoreKey())")
     .replaceAll(/localStorage\.setItem\(this\.dStoreKey\(\), JSON\.stringify\(\{ done: done, fields: fields \}\)\)/g, "localStorage.removeItem(this.dStoreKey())")
-    .replaceAll("sign: () => {", "sign: () => { if (!window.packReady()) return;")
     .replaceAll(credentialField, '<div data-pack-credential="true"></div>');
   if (!template.includes("/pack.js") || !template.includes("window.packFetch") ||
       /\bfetch\(|localStorage\.(get|set)Item\(this\.storeKey/.test(template) ||

@@ -30,13 +30,14 @@ does not remove it from history.
 - Keep the original exports intact. Run `npm run build` before review. The publish
   script copies the tree with the same URL layout and adapts shared progress
   in the served copies only. New export formats need an adapter check.
-- Instructions stay public. Use the signed-in library to share a pack code
-  privately. Codes work on their issue date and six subsequent UTC dates.
-  A successful unlock grants a 30-day session for that pack on that device.
-- Keep independent, environment-specific secrets for pack access and storage.
-  PACK_ACCESS_KEY and PACK_ENCRYPTION_KEY should each be 32 random bytes in hex.
-  Preserve the storage key across deployments. Do not rotate it without migrating
-  and verifying stored records. Changing the access key invalidates pack sessions.
+- Clients use their existing public page links to read and save progress, submit
+  their first CAPI token, and sign. The business has accepted that anyone with
+  the link can perform those initial actions. Signed names and dates are preserved
+  once saved. Only the authenticated team library can retrieve or replace a
+  stored CAPI token. The client sees the masked suffix and saved date, if known.
+- Keep independent production and preview storage secrets. PACK_ENCRYPTION_KEY
+  should be 32 random bytes in hex. Preserve the storage key across deployments.
+  Do not rotate it without migrating and verifying stored records.
 
 ## Functions
 
@@ -53,5 +54,5 @@ Two differences that matter:
 - **Strong consistency is `useCache: false`** on `get()`. Without it a read
   right after a tick can be up to a minute stale, which reads as a failed save.
 
-Env vars needed on Vercel: `LIBRARY_PASSWORD`, `GITHUB_TOKEN`, plus the Blob
+Env vars needed on Vercel: `LIBRARY_PASSWORD`, `PACK_ENCRYPTION_KEY`, `GITHUB_TOKEN`, plus the Blob
 store connected to the project (which injects `BLOB_STORE_ID` automatically).

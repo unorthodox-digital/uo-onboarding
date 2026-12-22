@@ -24,7 +24,6 @@ Object.assign(process.env, {
   VERCEL_BLOB_RETRIES: "0",
   BLOB_STORE_ID: "store_fixture",
   VERCEL_OIDC_TOKEN: "fixture." + Buffer.from(JSON.stringify({ exp: 4102444800 })).toString("base64url") + ".fixture",
-  PACK_ACCESS_KEY: "a".repeat(64),
   PACK_ENCRYPTION_KEY: "b".repeat(64),
   LIBRARY_PASSWORD: "test-only",
   GITHUB_TOKEN: "fixture",
@@ -40,13 +39,13 @@ const slug = "zz-fixture";
 const path = "/api/state/" + slug;
 const prefix = "deploy/uo-onboarding/";
 
-test("progress round-trips privately and stays isolated between environments", async () => {
+test("public progress round-trips through private storage and stays isolated between environments", async () => {
   process.env.VERCEL_ENV = "preview";
   const stored = { done: { first: true }, fields: { adbudget: "100", adgeo: "Test Region" } };
   const draft = { ...stored, done: { first: true, second: false }, fields: { ...stored.fields, unused: 0 } };
   const preview = "state/preview/" + slug + ".json";
   reads.intercept({ path: "/" + preview + "?cache=0" }).reply(404);
-  const headers = { cookie: await signIn(), "content-type": "application/json" };
+  const headers = { "content-type": "application/json" };
   store.intercept({
     method: "PUT",
     path: "/?" + new URLSearchParams({ pathname: preview }),
@@ -164,26 +163,25 @@ function readRecord(value) {
 }
 async function post(action, cookie = "", body = "", url = path) {
   return access(request(url, { method: "POST", body: JSON.stringify(body), headers: {
-    "content-type": "application/json", cookie, "x-pack-action": action
+    "content-type": "application/json", ...(cookie ? { cookie } : {}), "x-pack-action": action
   } }));
 }
 
-test("pack sessions and team actions are scoped independently", async () => {
+test("public progress exposes only a masked token and preserves existing agreements", async () => {
   process.env.VERCEL_ENV = "preview";
   const team = await signIn();
-  assert.equal((await GET(request(path))).status, 403);
-  assert.equal((await PUT(request(path, { method: "PUT", headers: { "content-type": "application/json" } }))).status, 403);
-  assert.equal((await post("invite")).status, 403);
-  assert.equal((await post("unlock", "", "wrong")).status, 403);
-  const { code } = await (await post("invite", team)).json();
-  const unlocked = await post("unlock", "", code);
-  const cookie = unlocked.headers.get("set-cookie").split(";")[0];
-  assert.equal((await post("copy", cookie)).status, 403);
-  assert.equal((await GET(request(path + "-other", { headers: { cookie } }))).status, 403);
-  assert.equal((await post("unlock", "", code, path + "-other")).status, 403);
+  assert.equal((await post("copy")).status, 403);
+  assert.equal((await post("copy", "uo_lib=wrong")).status, 403);
+  assert.equal((await post("copy", "__Host-pack-zz-fixture=old-session")).status, 403);
+  assert.equal((await post("invite", team)).status, 405);
+  assert.equal((await post("unlock", "", "old-code")).status, 405);
+  for (const method of ["GET", "PUT"]) {
+    const headers = { "x-pack-action": "copy", "content-type": "application/json" };
+    assert.equal((await ({ GET, PUT }[method])(request(path, { method, headers }))).status, 405);
+  }
   const stored = { fields: { capi: "test-secret", sig_name: "Original", sig_at: "2026" }, done: { contract: true } };
   readRecord(stored);
-  const headers = { cookie, "content-type": "application/json" };
+  const headers = { "content-type": "application/json" };
   const result = await GET(request(path, { headers }));
   const legacy = await result.json();
   assert.equal(legacy.fields.capi, "Saved");
@@ -208,19 +206,20 @@ test("pack sessions and team actions are scoped independently", async () => {
   network.assertNoPendingInterceptors();
 });
 
-test("client saves a token once and only the team can replace it", async () => {
+test("anonymous client saves a token once and only the team can replace it", async () => {
   process.env.VERCEL_ENV = "preview";
   const team = await signIn();
-  const { code } = await (await post("invite", team)).json();
-  const unlocked = await post("unlock", "", code);
-  const client = unlocked.headers.get("set-cookie").split(";")[0];
-  const headers = { cookie: client, "content-type": "application/json" };
+  const client = "";
+  const headers = { "content-type": "application/json" };
   const draft = { done: { first: true, contract: true }, fields: { sig_name: "Original", sig_at: "2026" } };
   const token = "ZZ-TEST-TOKEN-ZDZD";
   const replacement = "ZZ-REPLACEMENT-ABCD";
 
-  assert.equal((await post("submit-token", "", { token })).status, 403);
   assert.equal((await post("replace-token", client, { token: replacement })).status, 403);
+  assert.equal((await access(request(path, { method: "POST",
+    headers: { ...headers, cookie: team, "x-pack-action": "replace-token", "sec-fetch-site": "cross-site" },
+    body: JSON.stringify({ token: replacement }),
+  }))).status, 403);
   readRecord(draft);
   assert.equal((await post("submit-token", client, { token: "bad token" })).status, 400);
   readRecord(draft);
@@ -290,7 +289,7 @@ test("ordinary progress cannot initiate a token save", async () => {
     body: JSON.stringify({ done: { first: true }, fields: {} }),
   }).reply(200, { pathname: recordPath });
   const result = await PUT(request(path, {
-    method: "PUT", headers: { cookie: await signIn(), "content-type": "application/json" },
+    method: "PUT", headers: { "content-type": "application/json" },
     body: JSON.stringify({ done: { first: true }, fields: { capi: "partial-token" } }),
   }));
   assert.equal(result.status, 200);
@@ -298,11 +297,50 @@ test("ordinary progress cannot initiate a token save", async () => {
   network.assertNoPendingInterceptors();
 });
 
+test("the public can sign once and later saves cannot alter or erase that signature", async () => {
+  process.env.VERCEL_ENV = "preview";
+  const headers = { "content-type": "application/json" };
+  function save(body) {
+    return PUT(request(path, { method: "PUT", headers, body: JSON.stringify(body) }));
+  }
+  let written;
+  function expectWrite(creating = false) {
+    store.intercept({
+      method: "PUT", path: "/?" + new URLSearchParams({ pathname: recordPath }),
+      headers: creating ? { "x-allow-overwrite": "0" } : { "x-if-match": '"rev1"' },
+    }).reply(200, ({ body }) => {
+      written = JSON.parse(body);
+      return { pathname: recordPath };
+    });
+  }
+  reads.intercept({ path: "/" + recordPath + "?cache=0" }).reply(404);
+  expectWrite(true);
+  const response = await save({ done: { first: true }, fields: { sig_name: "First signer", sig_at: "1900-01-01" } });
+  assert.equal(response.status, 200);
+  const signed = await response.json();
+  assert.equal(signed.fields.sig_name, "First signer");
+  assert.ok(Math.abs(Date.now() - Date.parse(signed.fields.sig_at)) < 5000);
+  assert.equal(signed.done.contract, true);
+
+  for (const fields of [{ sig_name: "Other signer", sig_at: "1901-01-01" }, {}]) {
+    readRecord(written);
+    expectWrite();
+    const result = await save({ done: { other: true }, fields });
+    assert.equal(result.status, 200);
+    assert.deepEqual(await result.json(), {
+      done: { other: true, contract: true }, fields: signed.fields,
+    });
+  }
+  readRecord(written);
+  const resumed = await GET(request(path));
+  assert.equal(resumed.status, 200);
+  assert.deepEqual((await resumed.json()).fields, signed.fields);
+  network.assertNoPendingInterceptors();
+});
+
 test("a first token save creates a record without overwriting a concurrent writer", async () => {
   process.env.VERCEL_ENV = "preview";
-  const team = await signIn();
-  const { code } = await (await post("invite", team)).json();
-  const client = (await post("unlock", "", code)).headers.get("set-cookie").split(";")[0];
+  const client = "";
   const token = "ZZ-FIRST-TOKEN-FRST";
   function expectCreate() {
     reads.intercept({ path: "/" + recordPath + "?cache=0" }).reply(404);

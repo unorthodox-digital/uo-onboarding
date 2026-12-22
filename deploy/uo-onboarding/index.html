@@ -204,30 +204,25 @@ function render(items){
     card.appendChild(nm);
     card.appendChild(meta);
     card.appendChild(a);
-    function copyValue(action, label) {
-      var button = document.createElement("button");
-      button.className = "open";
-      button.type = "button";
-      button.textContent = label;
-      button.onclick = async function() {
-        try {
-          var response = await fetch("/api/state/" + p.slug, {
-            method: "POST", headers: { "content-type": "application/json", "x-pack-action": action }
-          });
-          if (!response.ok) throw new Error();
-          var data = await response.json();
-          var value = action === "invite" ? data.code : data.token;
-          if (!value) return toast("No token saved yet.");
-          await navigator.clipboard.writeText(value);
-          toast(action === "invite" ? "Pack code copied. Share privately. Valid through the next six UTC days." : "Token copied.");
-        } catch {
-          toast("Could not copy. Check your team login and clipboard access.", true);
-        }
-      };
-      card.appendChild(button);
-    }
-    copyValue("invite", "Copy pack code");
-    copyValue("copy", "Copy token");
+    var copyToken = document.createElement("button");
+    copyToken.className = "open";
+    copyToken.type = "button";
+    copyToken.textContent = "Copy token";
+    copyToken.onclick = async function() {
+      try {
+        var response = await fetch("/api/state/" + p.slug, {
+          method: "POST", headers: { "content-type": "application/json", "x-pack-action": "copy" }
+        });
+        if (!response.ok) throw new Error();
+        var data = await response.json();
+        if (!data.token) return toast("No token saved yet.");
+        await navigator.clipboard.writeText(data.token);
+        toast("Token copied.");
+      } catch {
+        toast("Could not copy. Check your team login and clipboard access.", true);
+      }
+    };
+    card.appendChild(copyToken);
     var replaceToken = document.createElement("button");
     replaceToken.className = "open";
     replaceToken.type = "button";
