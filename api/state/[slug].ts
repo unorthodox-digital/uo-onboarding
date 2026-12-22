@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 // Vercel runs the emitted JavaScript; use a JavaScript module at this path.
 import { open, protect } from "../../lib/credentials.js";
+import { isStateSlug } from "../../lib/page-names.js";
 import { get, put, BlobPreconditionFailedError } from "@vercel/blob";
 
 /**
@@ -19,7 +20,6 @@ import { get, put, BlobPreconditionFailedError } from "@vercel/blob";
  * deploy/uo-onboarding/<slug>/, so a publish can never overwrite it.
  */
 
-const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const KEY_RE = /^[A-Za-z0-9_-]{1,40}$/;
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -102,7 +102,7 @@ async function handler(req: Request): Promise<Response> {
   const slug =
     new URL(req.url, "http://localhost").pathname.split("/").filter(Boolean).pop() ??
     "";
-  if (!SLUG_RE.test(slug)) return json({ error: "invalid slug" }, 400);
+  if (!isStateSlug(slug)) return json({ error: "invalid slug" }, 400);
 
   const action = req.headers.get("x-pack-action");
   if (req.method !== "GET" && (req.headers.get("sec-fetch-site") === "cross-site" ||
