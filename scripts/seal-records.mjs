@@ -14,7 +14,9 @@ export async function migrate(store, environment, apply) {
       const path = item.pathname;
       if (!path.startsWith(prefix) || !path.endsWith(".json")) throw new Error("Unexpected record");
       const read = async () => {
-        const result = await store.get(path, { access: "private", useCache: false });
+        const result = await store.get(path, {
+          access: "private", useCache: false, headers: { "accept-encoding": "identity" },
+        });
         if (!result?.stream || !result.blob.etag) throw new Error("Unreadable record");
         return { data: await new Response(result.stream).json(), etag: result.blob.etag };
       };

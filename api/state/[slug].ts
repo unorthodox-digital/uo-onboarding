@@ -123,7 +123,11 @@ async function handler(req: Request): Promise<Response> {
   }
 
   const pathname = pathFor(slug);
-  const found = await get(pathname, { access: "private", useCache: false });
+  // Compressed Blob responses can carry weak ETags that conditional writes
+  // reject. Read the original representation to obtain a strong revision.
+  const found = await get(pathname, {
+    access: "private", useCache: false, headers: { "accept-encoding": "identity" },
+  });
   let current = EMPTY;
   if (found) {
     if (!found.stream) return json({ error: "Reload required" }, 409);
