@@ -12,7 +12,7 @@ import { next } from "@vercel/edge";
  * is not stored client-side either.
  *
  * NOTE: this does NOT cover /api/*. Vercel matches middleware by path, and the
- * API routes are deliberately excluded — /api/state is public by design, and
+ * API routes are deliberately excluded. Each handler checks access and
  * /api/remove-page re-checks this same cookie itself.
  *
  * Fails CLOSED: with LIBRARY_PASSWORD unset, nothing is served.
@@ -93,10 +93,10 @@ function loginPage(message: string, status: number): Response {
 <body>
   <div class="wrap">
     <header><div class="glyph">UO</div><div><h1>Client Library</h1></div></header>
-    <p class="sub">Team only. Client onboarding pages are at their own private links.</p>
+    <p class="sub">Team only. Client onboarding pages open directly from their usual links.</p>
     <form method="POST" autocomplete="off">
-      <label for="p">Access code</label>
-      <input id="p" name="password" type="password" placeholder="Enter the team code" autofocus>
+      <label for="p">Team password</label>
+      <input id="p" name="password" type="password" placeholder="Enter the team password" autofocus>
       <button type="submit">Enter</button>
       <div class="msg">${message}</div>
     </form>
@@ -130,7 +130,7 @@ export default async function middleware(request: Request): Promise<Response> {
     const form = await request.formData();
     const supplied = String(form.get("password") ?? "");
     if (!safeEqual(await sha256Hex(supplied), expected)) {
-      return loginPage("Not quite — check the code and try again.", 401);
+      return loginPage("Not quite — check the password and try again.", 401);
     }
     return new Response(null, {
       status: 303,

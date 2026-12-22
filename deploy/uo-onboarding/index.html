@@ -55,7 +55,18 @@
         background:rgba(47,107,250,.16);color:#8fb4ff;white-space:nowrap}
   .open{display:inline-block;margin-top:15px;font-size:13.5px;font-weight:600;
         padding:9px 16px;border-radius:9px;background:var(--brand);color:#fff;text-decoration:none}
+  button.open{cursor:pointer;border:none;margin-left:6px}
   .open:hover{background:var(--brand-hi)}
+  .token-dialog{width:min(440px,calc(100% - 32px));margin:auto;padding:24px;
+                color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:12px}
+  .token-dialog::backdrop{background:rgba(0,0,0,.6)}
+  .token-dialog h2{font-size:20px;margin-bottom:8px}
+  .token-dialog p{font-size:14px;line-height:1.5;color:var(--muted);margin-bottom:16px}
+  .token-dialog input{display:block;width:100%;margin-top:8px;padding:12px;border-radius:6px;
+                      font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line)}
+  .token-dialog-actions{display:flex;justify-content:flex-end;gap:8px}
+  .token-dialog .cancel{background:transparent;border:1px solid var(--line)}
+  .token-dialog .token-error{color:var(--danger);margin-top:12px;margin-bottom:0}
 
   .remove{position:absolute;top:14px;right:14px;width:30px;height:30px;padding:0;
           display:flex;align-items:center;justify-content:center;font:inherit;
@@ -193,12 +204,83 @@ function render(items){
     card.appendChild(nm);
     card.appendChild(meta);
     card.appendChild(a);
+    var copyToken = document.createElement("button");
+    copyToken.className = "open";
+    copyToken.type = "button";
+    copyToken.textContent = "Copy token";
+    copyToken.onclick = async function() {
+      try {
+        var response = await fetch("/api/state/" + p.slug, {
+          method: "POST", headers: { "content-type": "application/json", "x-pack-action": "copy" }
+        });
+        if (!response.ok) throw new Error();
+        var data = await response.json();
+        if (!data.token) return toast("No token saved yet.");
+        await navigator.clipboard.writeText(data.token);
+        toast("Token copied.");
+      } catch {
+        toast("Could not copy. Check your team login and clipboard access.", true);
+      }
+    };
+    card.appendChild(copyToken);
+    var replaceToken = document.createElement("button");
+    replaceToken.className = "open";
+    replaceToken.type = "button";
+    replaceToken.textContent = "Replace token";
+    replaceToken.onclick = function(){ showTokenReplacement(p); };
+    card.appendChild(replaceToken);
     card.appendChild(x);
 
     var li = document.createElement("li");
     li.appendChild(card);
     list.appendChild(li);
   });
+}
+
+function showTokenReplacement(entry) {
+  var dialog = document.createElement("dialog");
+  dialog.className = "token-dialog";
+  dialog.setAttribute("aria-labelledby", "replace-token-title");
+  dialog.innerHTML = '<form><h2 id="replace-token-title">Replace CAPI token</h2>' +
+    '<p data-client></p>' +
+    '<label>New CAPI token<input type="password" name="token" placeholder="Paste the new token" autocomplete="off" spellcheck="false" required maxlength="4000"></label>' +
+    '<p class="token-error" role="alert" hidden></p>' +
+    '<div class="token-dialog-actions"><button type="button" class="open cancel">Cancel</button><button type="submit" class="open">Save replacement</button></div></form>';
+  dialog.querySelector("[data-client]").textContent =
+    "Replace the stored token for " + (entry.clientName || entry.slug) + ".";
+  var form = dialog.querySelector("form");
+  var input = form.elements.token;
+  var save = form.querySelector("[type=submit]");
+  var error = dialog.querySelector("[role=alert]");
+  var pending = false;
+  dialog.querySelector(".cancel").onclick = function(){ if (!pending) dialog.close(); };
+  dialog.addEventListener("cancel", function(event){ if (pending) event.preventDefault(); });
+  dialog.addEventListener("close", function(){ input.value = ""; dialog.remove(); });
+  form.addEventListener("submit", async function(event) {
+    event.preventDefault();
+    if (pending) return;
+    pending = true;
+    save.disabled = true;
+    error.hidden = true;
+    try {
+      var response = await fetch("/api/state/" + entry.slug, {
+        method: "POST", headers: { "content-type": "application/json", "x-pack-action": "replace-token" },
+        body: JSON.stringify({ token: input.value })
+      });
+      var data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Could not replace the token.");
+      dialog.close();
+      toast("CAPI token replaced.");
+    } catch (e) {
+      error.textContent = e.message || "Could not replace the token.";
+      error.hidden = false;
+    } finally {
+      pending = false;
+      save.disabled = false;
+    }
+  });
+  document.body.appendChild(dialog);
+  dialog.showModal();
 }
 
 fetch("pages.json", { cache: "no-store" })
