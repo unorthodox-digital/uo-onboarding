@@ -13,6 +13,9 @@ does not remove it from history.
 ## URL layout — read before adding pages
 
 - Pages live at `deploy/uo-onboarding/<client-slug>/index.html`.
+- Page names contain up to 128 lowercase ASCII letters, digits and hyphens,
+  beginning with a letter or digit. Delivery and launch state can append their
+  checklist suffix. The publish script rejects unsupported names.
 - The publish directory is **`published`**, a generated mirror of **`deploy/uo-onboarding`** (`vercel.json` -> `outputDirectory`),
   so a page is served at
   `https://unorthodoxonboarding.com/<client-slug>/`. The `deploy/uo-onboarding/`

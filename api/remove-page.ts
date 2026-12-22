@@ -1,4 +1,5 @@
 import { del } from "@vercel/blob";
+import { isPageSlug } from "../lib/page-names.js";
 
 /**
  * Remove a client onboarding page: its files, its manifest entry, and its
@@ -27,7 +28,6 @@ const COOKIE = "uo_lib";
 const PREFIX = "deploy/uo-onboarding";
 const MANIFEST = `${PREFIX}/pages.json`;
 
-const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 interface ManifestEntry {
   slug?: string;
@@ -127,7 +127,7 @@ async function handler(req: Request): Promise<Response> {
   }
   // Matched strictly rather than sanitised: a slug that does not match exactly
   // is a bug or an attempt, and guessing what was meant is the wrong answer.
-  if (!SLUG_RE.test(slug)) return json({ error: "That is not a valid page name." }, 400);
+  if (!isPageSlug(slug)) return json({ error: "That is not a valid page name." }, 400);
 
   const repo = process.env.UO_ONBOARDING_REPO ?? "unorthodox-digital/uo-onboarding";
   const branch = process.env.UO_ONBOARDING_BRANCH ?? "main";

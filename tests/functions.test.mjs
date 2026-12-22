@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
+import { spawnSync } from "node:child_process";
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -43,6 +44,38 @@ const slug = "zz-fixture";
 const path = "/api/state/" + slug;
 const prefix = "deploy/uo-onboarding/";
 
+test("a newly added export is adapted and an unfamiliar token input fails the build", async () => {
+  const directory = await mkdtemp(join(resolve("node_modules"), ".onboarding-publish-"));
+  const slug = "zz-" + "n".repeat(71);
+  const original = join(directory, "deploy", "uo-onboarding", slug, "index.html");
+  const published = join(directory, "published", slug, "index.html");
+  const script = resolve("scripts/publish.mjs");
+  const tokenField = '<label><span>Paste your CAPI token</span><textarea value="{{ fields.capi }}"></textarea><span>A correctly copied token runs to roughly 200 characters.</span></label>';
+  const template = field => '<html><head></head><body>' + field +
+    '<script>function sync(){return fetch(this.stateUrl(), {});}</script><span>/api/state/</span></body></html>';
+  const exportPage = field => '<script type="__bundler/template">' +
+    JSON.stringify(template(field)).replaceAll("</", "<\\/") + '</script>';
+  try {
+    await mkdir(join(directory, "deploy", "uo-onboarding", slug), { recursive: true });
+    await mkdir(join(directory, "scripts"));
+    await copyFile("scripts/pack.js", join(directory, "scripts", "pack.js"));
+    await writeFile(original, exportPage(tokenField));
+    const run = () => spawnSync(process.execPath, [script], { cwd: directory, encoding: "utf8" });
+    const built = run();
+    assert.equal(built.status, 0, built.stderr);
+    const result = await readFile(published, "utf8");
+    assert.ok(result.includes("data-pack-credential"));
+    assert.ok(result.includes("window.packFetch"));
+    assert.equal(await readFile(original, "utf8"), exportPage(tokenField));
+    await writeFile(original, exportPage(tokenField.replace(/<textarea[^>]*><\/textarea>/, '<input value="{{ fields.capi }}">')));
+    const unfamiliar = run();
+    assert.notEqual(unfamiliar.status, 0);
+    assert.match(unfamiliar.stderr, /Check progress adapter/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("the emitted JavaScript handler loads its credential module in the production layout", async () => {
   const parent = resolve("node_modules");
   const directory = await mkdtemp(join(parent, ".onboarding-runtime-"));
@@ -57,6 +90,7 @@ test("the emitted JavaScript handler loads its credential module in the producti
     const handler = join(directory, "api", "state", "[slug].js");
     await writeFile(handler, output);
     await copyFile("lib/credentials.js", join(directory, "lib", "credentials.js"));
+    await copyFile("lib/page-names.js", join(directory, "lib", "page-names.js"));
     const runtime = await import(pathToFileURL(handler).href);
     reads.intercept({ path: "/state/preview/" + slug + ".json?cache=0" }).reply(404);
     const response = await runtime.GET(request(path));
@@ -94,6 +128,30 @@ test("public progress round-trips through private storage and stays isolated bet
   network.assertNoPendingInterceptors();
 });
 
+test("published long page names and the delivery suffix can save progress", async () => {
+  process.env.VERCEL_ENV = "preview";
+  const names = ["zz-" + "a".repeat(71), "zz-" + "b".repeat(125) + "--delivery"];
+  for (const name of names) {
+    const pathname = "state/preview/" + name + ".json";
+    const url = "/api/state/" + name;
+    const state = { done: { first: true }, fields: { note: "test" } };
+    reads.intercept({ path: "/" + pathname + "?cache=0" }).reply(404);
+    store.intercept({
+      method: "PUT", path: "/?" + new URLSearchParams({ pathname }),
+      headers: { "x-allow-overwrite": "0" }, body: JSON.stringify(state),
+    }).reply(200, { pathname });
+    assert.deepEqual(await (await PUT(request(url, {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(state),
+    }))).json(), state);
+    reads.intercept({ path: "/" + pathname + "?cache=0" }).reply(200, state);
+    assert.deepEqual(await (await GET(request(url))).json(), state);
+  }
+  for (const name of ["a".repeat(129), "a".repeat(129) + "--delivery", "invalid_name"]) {
+    assert.equal((await GET(request("/api/state/" + name))).status, 400);
+  }
+  network.assertNoPendingInterceptors();
+});
+
 async function signIn() {
   const response = await middleware(request("/", {
     method: "POST",
@@ -118,6 +176,8 @@ test("removal requires a team session, an exact slug and a matching environment"
   }
   process.env.UO_ONBOARDING_BRANCH = "test-preview";
   assert.equal((await remove(cookie)).status, 403);
+  assert.equal((await remove(cookie, "zz-" + "a".repeat(71))).status, 403);
+  assert.equal((await remove(cookie, "a".repeat(129))).status, 400);
   process.env.UO_ONBOARDING_BRANCH = "main";
   process.env.VERCEL_ENV = "preview";
   assert.equal((await remove(cookie)).status, 403);
