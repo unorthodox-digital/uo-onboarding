@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { open, protect } from "../../lib/credentials.ts";
+// Vercel runs the emitted JavaScript; use a JavaScript module at this path.
+import { open, protect } from "../../lib/credentials.js";
 import { get, put, BlobPreconditionFailedError } from "@vercel/blob";
 
 /**

@@ -18,7 +18,7 @@
     }
   },
   "scripts": {
-    "typecheck": "tsc --ignoreConfig --allowImportingTsExtensions --noEmit --strict --target es2023 --module nodenext --types node api/remove-page.ts \"api/state/[slug].ts\" && tsc --ignoreConfig --noEmit --strict --target es2023 --module nodenext middleware.ts",
+    "typecheck": "tsc --ignoreConfig --allowJs --checkJs --noEmit --strict --target es2023 --module nodenext --types node api/remove-page.ts \"api/state/[slug].ts\" && tsc --ignoreConfig --noEmit --strict --target es2023 --module nodenext middleware.ts",
     "test": "node --test tests/functions.test.mjs",
     "build": "node scripts/publish.mjs"
   }

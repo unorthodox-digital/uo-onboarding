@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import ts from "typescript";
 import { MockAgent, getGlobalDispatcher, setGlobalDispatcher } from "undici";
-import { open, protect } from "../lib/credentials.ts";
+import { open, protect } from "../lib/credentials.js";
 import { GET, PUT, POST as access } from "../api/state/[slug].ts";
 import { POST } from "../api/remove-page.ts";
 import middleware from "../middleware.ts";
@@ -38,6 +42,31 @@ const request = (path, options) => new Request("https://example.invalid" + path,
 const slug = "zz-fixture";
 const path = "/api/state/" + slug;
 const prefix = "deploy/uo-onboarding/";
+
+test("the emitted JavaScript handler loads its credential module in the production layout", async () => {
+  const parent = resolve("node_modules");
+  const directory = await mkdtemp(join(parent, ".onboarding-runtime-"));
+  try {
+    await mkdir(join(directory, "api", "state"), { recursive: true });
+    await mkdir(join(directory, "lib"));
+    await writeFile(join(directory, "package.json"), '{"type":"module"}');
+    const source = await readFile("api/state/[slug].ts", "utf8");
+    const output = ts.transpileModule(source, {
+      compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2023 },
+    }).outputText;
+    const handler = join(directory, "api", "state", "[slug].js");
+    await writeFile(handler, output);
+    await copyFile("lib/credentials.js", join(directory, "lib", "credentials.js"));
+    const runtime = await import(pathToFileURL(handler).href);
+    reads.intercept({ path: "/state/preview/" + slug + ".json?cache=0" }).reply(404);
+    const response = await runtime.GET(request(path));
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { done: {}, fields: {} });
+    network.assertNoPendingInterceptors();
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 test("public progress round-trips through private storage and stays isolated between environments", async () => {
   process.env.VERCEL_ENV = "preview";
