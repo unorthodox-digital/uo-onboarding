@@ -28,6 +28,7 @@ const MAX_FIELD_CHARS = 4000;
 
 interface PageState {
   credentialV1?: string;
+  credentialAddedAt?: string;
   done: Record<string, true>;
   fields: Record<string, string>;
 }
@@ -131,12 +132,12 @@ async function handler(req: Request): Promise<Response> {
       "; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=" + lifetime);
     return res;
   }
-  if (req.method === "POST") {
+  if (req.method === "POST" && action !== "submit-token") {
     if (!team) return denied();
     if (action === "invite") return json({ code: invite(today) });
-    if (action !== "copy") return denied();
+    if (action !== "copy" && action !== "replace-token") return denied();
   } else {
-    if (action) return denied();
+    if (action && !(req.method === "POST" && action === "submit-token")) return denied();
     const [expiry, signature] = cookie(name).split(".");
     if (!team && !(Number(expiry) > Date.now() && equal(signature || "", sign(expiry)))) return denied();
   }
@@ -153,10 +154,10 @@ async function handler(req: Request): Promise<Response> {
     }
   }
   if (action === "copy") {
-    return json({ token: current.credentialV1 ? open(current.credentialV1, pathname) : current.fields.capi || null });
+    return json({ token: storedToken(current, pathname) });
   }
-  if (req.method === "GET") return progress(current);
-  if (req.method !== "PUT") return json({ error: "Unsupported operation" }, 405);
+  if (req.method === "GET") return progress(current, pathname);
+  if (req.method !== "PUT" && req.method !== "POST") return json({ error: "Unsupported operation" }, 405);
 
   const raw = await req.text();
   if (new TextEncoder().encode(raw).length > MAX_BODY_BYTES) {
@@ -168,6 +169,27 @@ async function handler(req: Request): Promise<Response> {
   } catch {
     return json({ error: "invalid json" }, 400);
   }
+  if (action === "submit-token" || action === "replace-token") {
+    const existing = storedToken(current, pathname);
+    if (action === "submit-token" && existing) {
+      return json({ error: "Token already saved", ...progressBody(current, pathname) }, 409);
+    }
+    if (action === "replace-token" && !existing) {
+      return json({ error: "No token saved yet" }, 409);
+    }
+    const token = typeof parsed?.token === "string" ? parsed.token.trim() : "";
+    if (token.length < 8 || token.length > MAX_FIELD_CHARS || /\s/.test(token) || token === SAVED) {
+      return json({ error: "Enter a complete token without spaces or line breaks." }, 400);
+    }
+    const state: PageState = {
+      ...current,
+      credentialV1: undefined,
+      credentialAddedAt: new Date().toISOString(),
+      fields: { ...current.fields, capi: token },
+    };
+    protect(state, pathname);
+    return saveState(state, pathname, found);
+  }
   if (!parsed?.fields || !parsed.done || typeof parsed.fields !== "object" ||
       typeof parsed.done !== "object" || Array.isArray(parsed.fields) || Array.isArray(parsed.done)) {
     return json({ error: "Invalid progress" }, 400);
@@ -178,10 +200,10 @@ async function handler(req: Request): Promise<Response> {
   if (current.credentialV1) {
     if (old.capi) return json({ error: "Contact support" }, 409);
     state.credentialV1 = current.credentialV1;
+    if (current.credentialAddedAt) state.credentialAddedAt = current.credentialAddedAt;
     delete fields.capi;
   } else if (old.capi) fields.capi = old.capi;
-  else if (!fields.capi?.trim() || fields.capi === SAVED) delete fields.capi;
-  else if (parsed.fields.capi.length > MAX_FIELD_CHARS) return json({ error: "Value too long" }, 400);
+  else delete fields.capi;
 
   if (old.sig_at || old.sig_name) {
     for (const key of ["sig_at", "sig_name"]) {
@@ -196,6 +218,10 @@ async function handler(req: Request): Promise<Response> {
   }
   if (fields.sig_at) state.done.contract = true;
   protect(state, pathname);
+  return saveState(state, pathname, found);
+}
+
+async function saveState(state: PageState, pathname: string, found: Awaited<ReturnType<typeof get>>) {
   // Never turn a stale read or a concurrent first save into an unconditional overwrite.
   if (found && !found.blob.etag) return json({ error: "Reload required" }, 409);
   try {
@@ -212,14 +238,34 @@ async function handler(req: Request): Promise<Response> {
     }
     throw err;
   }
-  return progress(state);
+  return progress(state, pathname);
 }
 
 const SAVED = "Saved";
-function progress(state: PageState) {
+function storedToken(state: PageState, pathname: string) {
+  if (state.credentialV1 && state.fields.capi) throw new Error("Ambiguous record");
+  return state.credentialV1 ? open(state.credentialV1, pathname) : state.fields.capi || null;
+}
+
+function progressBody(state: PageState, pathname: string) {
   const fields = { ...state.fields };
-  if (state.credentialV1 || fields.capi) fields.capi = SAVED;
-  return json({ done: state.done, fields });
+  const token = storedToken(state, pathname);
+  if (token) {
+    fields.capi = SAVED;
+    return {
+      done: state.done,
+      fields,
+      credential: {
+        last4: token.length > 4 ? token.slice(-4) : null,
+        addedAt: state.credentialAddedAt || null,
+      },
+    };
+  }
+  return { done: state.done, fields };
+}
+
+function progress(state: PageState, pathname: string) {
+  return json(progressBody(state, pathname));
 }
 
 async function serve(req: Request) {

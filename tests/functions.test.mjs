@@ -185,7 +185,10 @@ test("pack sessions and team actions are scoped independently", async () => {
   readRecord(stored);
   const headers = { cookie, "content-type": "application/json" };
   const result = await GET(request(path, { headers }));
-  assert.equal((await result.json()).fields.capi, "Saved");
+  const legacy = await result.json();
+  assert.equal(legacy.fields.capi, "Saved");
+  assert.deepEqual(legacy.credential, { last4: "cret", addedAt: null });
+  assert.ok(!JSON.stringify(legacy).includes("test-secret"));
   readRecord(stored);
   let written;
   store.intercept({ method: "PUT", path: "/?" + new URLSearchParams({ pathname: recordPath }),
@@ -197,10 +200,129 @@ test("pack sessions and team actions are scoped independently", async () => {
   const body = JSON.stringify({ done: {}, fields: { capi: "another", sig_name: "Other" } });
   const saved = await PUT(request(path, { method: "PUT", headers, body }));
   assert.equal(saved.status, 200);
-  assert.deepEqual(await saved.json(), { ...stored, fields: { ...stored.fields, capi: "Saved" } });
+  assert.deepEqual(await saved.json(), { ...stored, fields: { ...stored.fields, capi: "Saved" },
+    credential: { last4: "cret", addedAt: null } });
   assert.ok(!JSON.stringify(written).includes("test-secret"));
   readRecord(written);
   assert.deepEqual(await (await post("copy", team)).json(), { token: "test-secret" });
+  network.assertNoPendingInterceptors();
+});
+
+test("client saves a token once and only the team can replace it", async () => {
+  process.env.VERCEL_ENV = "preview";
+  const team = await signIn();
+  const { code } = await (await post("invite", team)).json();
+  const unlocked = await post("unlock", "", code);
+  const client = unlocked.headers.get("set-cookie").split(";")[0];
+  const headers = { cookie: client, "content-type": "application/json" };
+  const draft = { done: { first: true, contract: true }, fields: { sig_name: "Original", sig_at: "2026" } };
+  const token = "ZZ-TEST-TOKEN-ZDZD";
+  const replacement = "ZZ-REPLACEMENT-ABCD";
+
+  assert.equal((await post("submit-token", "", { token })).status, 403);
+  assert.equal((await post("replace-token", client, { token: replacement })).status, 403);
+  readRecord(draft);
+  assert.equal((await post("submit-token", client, { token: "bad token" })).status, 400);
+  readRecord(draft);
+  assert.equal((await post("replace-token", team, { token: replacement })).status, 409);
+  readRecord(draft);
+  let written;
+  function expectWrite() {
+    store.intercept({
+      method: "PUT", path: "/?" + new URLSearchParams({ pathname: recordPath }),
+      headers: { "x-if-match": '"rev1"' },
+    }).reply(200, ({ body }) => {
+      written = JSON.parse(body);
+      return { pathname: recordPath };
+    });
+  }
+  expectWrite();
+  const submitted = await post("submit-token", client, { token });
+  assert.equal(submitted.status, 200);
+  const summary = await submitted.json();
+  assert.equal(summary.credential.last4, "ZDZD");
+  assert.ok(Math.abs(Date.now() - Date.parse(summary.credential.addedAt)) < 5000);
+  assert.equal(open(written.credentialV1, recordPath), token);
+  assert.equal(written.credentialAddedAt, summary.credential.addedAt);
+  assert.deepEqual(written.done, draft.done);
+  assert.deepEqual(written.fields, draft.fields);
+  assert.ok(!JSON.stringify(summary).includes(token));
+  const first = written;
+
+  readRecord(first);
+  const duplicate = await post("submit-token", client, { token: replacement });
+  assert.equal(duplicate.status, 409);
+  assert.deepEqual((await duplicate.json()).credential, summary.credential);
+  readRecord(first);
+  expectWrite();
+  const ordinary = await PUT(request(path, {
+    method: "PUT", headers, body: JSON.stringify({ ...draft, fields: { ...draft.fields, capi: replacement } }),
+  }));
+  assert.equal(ordinary.status, 200);
+  assert.deepEqual((await ordinary.json()).credential, summary.credential);
+  assert.equal(written.credentialV1, first.credentialV1);
+  assert.equal(written.credentialAddedAt, first.credentialAddedAt);
+
+  readRecord(written);
+  expectWrite();
+  const updated = await post("replace-token", team, { token: replacement });
+  assert.equal(updated.status, 200);
+  const updatedSummary = await updated.json();
+  assert.equal(updatedSummary.credential.last4, "ABCD");
+  assert.equal(written.credentialAddedAt, updatedSummary.credential.addedAt);
+  assert.equal(open(written.credentialV1, recordPath), replacement);
+  assert.deepEqual(written.done, draft.done);
+  assert.deepEqual(written.fields, draft.fields);
+  assert.ok(!JSON.stringify(updatedSummary).includes(replacement));
+  readRecord(written);
+  assert.deepEqual(await (await post("copy", team)).json(), { token: replacement });
+  readRecord(written);
+  assert.deepEqual((await (await GET(request(path, { headers }))).json()).credential, updatedSummary.credential);
+  network.assertNoPendingInterceptors();
+});
+
+test("ordinary progress cannot initiate a token save", async () => {
+  process.env.VERCEL_ENV = "preview";
+  readRecord({ done: {}, fields: {} });
+  store.intercept({
+    method: "PUT", path: "/?" + new URLSearchParams({ pathname: recordPath }),
+    headers: { "x-if-match": '"rev1"' },
+    body: JSON.stringify({ done: { first: true }, fields: {} }),
+  }).reply(200, { pathname: recordPath });
+  const result = await PUT(request(path, {
+    method: "PUT", headers: { cookie: await signIn(), "content-type": "application/json" },
+    body: JSON.stringify({ done: { first: true }, fields: { capi: "partial-token" } }),
+  }));
+  assert.equal(result.status, 200);
+  assert.deepEqual(await result.json(), { done: { first: true }, fields: {} });
+  network.assertNoPendingInterceptors();
+});
+
+test("a first token save creates a record without overwriting a concurrent writer", async () => {
+  process.env.VERCEL_ENV = "preview";
+  const team = await signIn();
+  const { code } = await (await post("invite", team)).json();
+  const client = (await post("unlock", "", code)).headers.get("set-cookie").split(";")[0];
+  const token = "ZZ-FIRST-TOKEN-FRST";
+  function expectCreate() {
+    reads.intercept({ path: "/" + recordPath + "?cache=0" }).reply(404);
+    return store.intercept({
+      method: "PUT", path: "/?" + new URLSearchParams({ pathname: recordPath }),
+      headers: { "x-allow-overwrite": "0" },
+    });
+  }
+  expectCreate().reply(409, { error: { code: "already_exists", message: "Conflict" } });
+  assert.equal((await post("submit-token", client, { token })).status, 409);
+  let written;
+  expectCreate().reply(200, ({ body }) => {
+    written = JSON.parse(body);
+    return { pathname: recordPath };
+  });
+  const response = await post("submit-token", client, { token });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).credential.last4, "FRST");
+  assert.equal(open(written.credentialV1, recordPath), token);
+  assert.deepEqual(written.fields, {});
   network.assertNoPendingInterceptors();
 });
 

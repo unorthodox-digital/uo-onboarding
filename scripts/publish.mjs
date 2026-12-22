@@ -16,6 +16,8 @@ for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (/fields\.capi|api\/state/.test(source)) throw new Error("Check local form: " + path);
     continue;
   }
+  const credentialField = /<label\b[^>]*>\s*<span\b[^>]*>Paste your CAPI token<\/span>\s*<textarea\b[^>]*fields\.capi[^>]*>\s*<\/textarea>\s*<span\b[^>]*>A correctly copied token[^<]*<\/span>\s*<\/label>/g;
+  const credentialCount = [...source.matchAll(/<textarea\b[^>]*fields\.capi/g)].length;
   const template = source
     .replace("<head>", '<head><script src="/pack.js"></script>')
     .replaceAll(/fetch\(this\.([dl]?StateUrl|stateUrl)\(\),/g, "window.packFetch(this.$1(),")
@@ -24,10 +26,11 @@ for (const entry of readdirSync(dir, { withFileTypes: true })) {
     .replaceAll(/localStorage\.getItem\(this\.dStoreKey\(\)\)/g, "localStorage.removeItem(this.dStoreKey())")
     .replaceAll(/localStorage\.setItem\(this\.dStoreKey\(\), JSON\.stringify\(\{ done: done, fields: fields \}\)\)/g, "localStorage.removeItem(this.dStoreKey())")
     .replaceAll("sign: () => {", "sign: () => { if (!window.packReady()) return;")
-    .replaceAll(/<textarea (?=[^>]*fields\.capi)/g, '<textarea data-credential="true" ');
+    .replaceAll(credentialField, '<div data-pack-credential="true"></div>');
   if (!template.includes("/pack.js") || !template.includes("window.packFetch") ||
       /\bfetch\(|localStorage\.(get|set)Item\(this\.storeKey/.test(template) ||
-      (template.includes("fields.capi") && !template.includes("data-credential"))) {
+      /<textarea\b[^>]*fields\.capi/.test(template) ||
+      [...template.matchAll(/data-pack-credential="true"/g)].length !== credentialCount) {
     throw new Error("Check progress adapter: " + path);
   }
   const encoded = JSON.stringify(template).replaceAll("</", "<\\/");
