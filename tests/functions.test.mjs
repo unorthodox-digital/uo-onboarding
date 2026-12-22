@@ -425,6 +425,26 @@ test("a stale update cannot fall back to a blind overwrite", async () => {
   network.assertNoPendingInterceptors();
 });
 
+test("large records are read uncompressed for a strong conditional-write revision", async () => {
+  process.env.VERCEL_ENV = "preview";
+  const stored = { done: {}, fields: { note: "x".repeat(2000) } };
+  const revision = '"strong-revision"';
+  reads.intercept({
+    path: "/" + recordPath + "?cache=0", headers: { "accept-encoding": "identity" }
+  }).reply(200, stored, { headers: { etag: revision } });
+  const updated = { done: { first: true }, fields: stored.fields };
+  store.intercept({
+    method: "PUT", path: "/?" + new URLSearchParams({ pathname: recordPath }),
+    headers: { "x-if-match": revision }, body: JSON.stringify(updated)
+  }).reply(200, { pathname: recordPath });
+  const response = await PUT(request(path, {
+    method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(updated)
+  }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), updated);
+  network.assertNoPendingInterceptors();
+});
+
 test("rollout dry run is read-only and repeated runs verify the same credential", async () => {
   const { migrate } = await import("../scripts/seal-records.mjs");
   const fixture = { fields: { capi: " synthetic ", sig_name: "A" }, done: { contract: true } };
@@ -432,7 +452,10 @@ test("rollout dry run is read-only and repeated runs verify the same credential"
   let writes = 0;
   const fake = {
     list: async () => ({ blobs: [{ pathname: recordPath }] }),
-    get: async () => ({ stream: new Response(data).body, blob: { etag: "original" } }),
+    get: async (_path, options) => {
+      assert.equal(options.headers["accept-encoding"], "identity");
+      return { stream: new Response(data).body, blob: { etag: "original" } };
+    },
     put: async (path, body, options) => {
       assert.equal(path, recordPath);
       assert.equal(options.ifMatch, "original");
