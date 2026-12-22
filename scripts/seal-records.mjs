@@ -1,5 +1,5 @@
 import { get, list, put } from "@vercel/blob";
-import { key, open, protect } from "../lib/credentials.ts";
+import { key, open, protect } from "../lib/credentials.js";
 
 // Offline rollout tool. Dry run unless both the environment and write flag are explicit.
 export async function migrate(store, environment, apply) {
