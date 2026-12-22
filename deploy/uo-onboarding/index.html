@@ -55,6 +55,7 @@
         background:rgba(47,107,250,.16);color:#8fb4ff;white-space:nowrap}
   .open{display:inline-block;margin-top:15px;font-size:13.5px;font-weight:600;
         padding:9px 16px;border-radius:9px;background:var(--brand);color:#fff;text-decoration:none}
+  button.open{cursor:pointer;border:none;margin-left:6px}
   .open:hover{background:var(--brand-hi)}
 
   .remove{position:absolute;top:14px;right:14px;width:30px;height:30px;padding:0;
@@ -193,6 +194,30 @@ function render(items){
     card.appendChild(nm);
     card.appendChild(meta);
     card.appendChild(a);
+    function copyValue(action, label) {
+      var button = document.createElement("button");
+      button.className = "open";
+      button.type = "button";
+      button.textContent = label;
+      button.onclick = async function() {
+        try {
+          var response = await fetch("/api/state/" + p.slug, {
+            method: "POST", headers: { "content-type": "application/json", "x-pack-action": action }
+          });
+          if (!response.ok) throw new Error();
+          var data = await response.json();
+          var value = action === "invite" ? data.code : data.token;
+          if (!value) return toast("No token saved yet.");
+          await navigator.clipboard.writeText(value);
+          toast(action === "invite" ? "Pack code copied. Share privately. Valid through the next six UTC days." : "Token copied.");
+        } catch {
+          toast("Could not copy. Check your team login and clipboard access.", true);
+        }
+      };
+      card.appendChild(button);
+    }
+    copyValue("invite", "Copy pack code");
+    copyValue("copy", "Copy token");
     card.appendChild(x);
 
     var li = document.createElement("li");

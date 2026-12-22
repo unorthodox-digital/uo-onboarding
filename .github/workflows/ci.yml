@@ -24,4 +24,5 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run typecheck
       - run: npm test
-      - run: test -f deploy/uo-onboarding/index.html
+      - run: npm run build
+      - run: test -f published/index.html

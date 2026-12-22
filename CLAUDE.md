@@ -13,7 +13,7 @@ does not remove it from history.
 ## URL layout — read before adding pages
 
 - Pages live at `deploy/uo-onboarding/<client-slug>/index.html`.
-- The publish directory is **`deploy/uo-onboarding`** (`vercel.json` -> `outputDirectory`),
+- The publish directory is **`published`**, a generated mirror of **`deploy/uo-onboarding`** (`vercel.json` -> `outputDirectory`),
   so a page is served at
   `https://unorthodoxonboarding.com/<client-slug>/`. The `deploy/uo-onboarding/`
   prefix is **not** part of the public URL.
@@ -27,12 +27,16 @@ does not remove it from history.
   these files — they must stay byte-identical to what was exported.
 - Never remove `.gitattributes` (`* -text`). It stops Windows checkouts from
   rewriting line endings and silently changing every deployed byte.
-- No build step for the pages. Vercel serves everything under the publish
-  directory as-is; do not add a build command. `package.json` exists only so
-  Vercel installs the dependencies the functions need — it never runs over the
-  client pages. Keep `package-lock.json` committed: `vercel.json` runs `npm ci`, which requires it.
-- Client pages are served without auth and the slug is the only thing between a
-  page and a stranger, so a page is only as private as its slug is unguessable.
+- Keep the original exports intact. Run `npm run build` before review. The publish
+  script copies the tree with the same URL layout and adapts shared progress
+  in the served copies only. New export formats need an adapter check.
+- Instructions stay public. Use the signed-in library to share a pack code
+  privately. Codes work on their issue date and six subsequent UTC dates.
+  A successful unlock grants a 30-day session for that pack on that device.
+- Keep independent, environment-specific secrets for pack access and storage.
+  PACK_ACCESS_KEY and PACK_ENCRYPTION_KEY should each be 32 random bytes in hex.
+  Preserve the storage key across deployments. Do not rotate it without migrating
+  and verifying stored records. Changing the access key invalidates pack sessions.
 
 ## Functions
 

@@ -1,4 +1,6 @@
-import { get, put } from "@vercel/blob";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { open, protect } from "../../lib/credentials.ts";
+import { get, put, BlobPreconditionFailedError } from "@vercel/blob";
 
 /**
  * Shared checklist progress for one client onboarding page.
@@ -14,11 +16,6 @@ import { get, put } from "@vercel/blob";
  * every client page — including pages published later, whose exports know
  * nothing about it. /newpage only ever writes under
  * deploy/uo-onboarding/<slug>/, so a publish can never overwrite it.
- *
- * There is no auth here, deliberately — it matches how the pages already work.
- * Anyone with a client's link can tick their boxes. What IS enforced is the
- * shape and size of what can be stored, so the endpoint cannot be used as free
- * file hosting.
  */
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -30,6 +27,7 @@ const MAX_FIELD_KEYS = 100;
 const MAX_FIELD_CHARS = 4000;
 
 interface PageState {
+  credentialV1?: string;
   done: Record<string, true>;
   fields: Record<string, string>;
 }
@@ -50,7 +48,7 @@ function pathFor(slug: string): string {
 /** Keep only the shape the page actually uses, within fixed bounds. */
 function sanitise(input: unknown): PageState {
   const src = (input ?? {}) as Record<string, unknown>;
-  const state: PageState = { done: {}, fields: {} };
+  const state: PageState = { done: Object.create(null), fields: Object.create(null) };
 
   const done = (src.done ?? {}) as Record<string, unknown>;
   for (const key of Object.keys(done).slice(0, MAX_DONE_KEYS)) {
@@ -94,52 +92,144 @@ async function handler(req: Request): Promise<Response> {
     "";
   if (!SLUG_RE.test(slug)) return json({ error: "invalid slug" }, 400);
 
-  const pathname = pathFor(slug);
+  const pack = slug.replace(/--(delivery|launch)$/, "");
+  const scope = pathFor(pack);
+  const action = req.headers.get("x-pack-action");
+  const password = process.env.LIBRARY_PASSWORD;
+  const access = process.env.PACK_ACCESS_KEY;
+  if (!access || access.length < 32) return json({ error: "Access unavailable" }, 503);
+  const sign = (input: string) => createHmac("sha256", access).update(scope + ":" + input).digest("base64url");
+  const equal = (a: string, b: string) => {
+    const left = Buffer.from(a), right = Buffer.from(b);
+    return left.length === right.length && timingSafeEqual(left, right);
+  };
+  const cookies = (req.headers.get("cookie") || "").split(/;\s*/);
+  const cookie = (name: string) => cookies.find(item => item.startsWith(name + "="))?.slice(name.length + 1) || "";
+  const team = password && equal(cookie("uo_lib"), createHash("sha256").update(password).digest("hex"));
+  const name = "__Host-pack-" + pack;
+  const today = Math.floor(Date.now() / 86400000);
+  const invite = (day: number) => sign("invite:" + day).slice(0, 20);
+  const denied = () => json({ error: "Access required" }, 403);
+  if (req.method !== "GET" && (req.headers.get("sec-fetch-site") === "cross-site" ||
+      !req.headers.get("content-type")?.startsWith("application/json"))) return denied();
 
-  if (req.method === "GET") {
-    // useCache:false is what replaces Netlify's strong consistency. Without it
-    // a read right after a tick can be up to a minute stale, which reads as
-    // "it didn't save".
-    const found = await get(pathname, { access: "private", useCache: false });
-    if (!found?.stream) return json(EMPTY);
-    try {
-      return json(JSON.parse(await new Response(found.stream).text()));
-    } catch {
-      // Unreadable stored state is not worth failing a page load over.
-      console.error(`state: stored blob for ${slug} is not valid JSON`);
-      return json(EMPTY);
+  if (req.method === "POST" && action === "unlock") {
+    const raw = await req.text();
+    if (raw.length > 128) return denied();
+    let supplied;
+    try { supplied = JSON.parse(raw); } catch { return denied(); }
+    if (typeof supplied !== "string") return denied();
+    let valid = false;
+    for (let days = 0; days < 7; days++) {
+      valid = equal(supplied.trim(), invite(today - days)) || valid;
     }
+    if (!valid) return denied();
+    const lifetime = 30 * 86400;
+    const expires = String(Date.now() + lifetime * 1000);
+    const res = json({ ok: true });
+    res.headers.set("set-cookie", name + "=" + expires + "." + sign(expires) +
+      "; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=" + lifetime);
+    return res;
+  }
+  if (req.method === "POST") {
+    if (!team) return denied();
+    if (action === "invite") return json({ code: invite(today) });
+    if (action !== "copy") return denied();
+  } else {
+    if (action) return denied();
+    const [expiry, signature] = cookie(name).split(".");
+    if (!team && !(Number(expiry) > Date.now() && equal(signature || "", sign(expiry)))) return denied();
   }
 
-  if (req.method === "PUT") {
-    const raw = await req.text();
-    // Byte length, not string length — multi-byte characters count fully.
-    if (new TextEncoder().encode(raw).length > MAX_BODY_BYTES) {
-      return json({ error: "state too large" }, 413);
+  const pathname = pathFor(slug);
+  const found = await get(pathname, { access: "private", useCache: false });
+  let current = EMPTY;
+  if (found) {
+    if (!found.stream) return json({ error: "Reload required" }, 409);
+    current = JSON.parse(await new Response(found.stream).text());
+    if (!current?.fields || !current.done || Array.isArray(current.fields) ||
+        typeof current.fields !== "object" || typeof current.done !== "object") {
+      return json({ error: "Contact support" }, 409);
     }
+  }
+  if (action === "copy") {
+    return json({ token: current.credentialV1 ? open(current.credentialV1, pathname) : current.fields.capi || null });
+  }
+  if (req.method === "GET") return progress(current);
+  if (req.method !== "PUT") return json({ error: "Unsupported operation" }, 405);
 
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      return json({ error: "invalid json" }, 400);
+  const raw = await req.text();
+  if (new TextEncoder().encode(raw).length > MAX_BODY_BYTES) {
+    return json({ error: "state too large" }, 413);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return json({ error: "invalid json" }, 400);
+  }
+  if (!parsed?.fields || !parsed.done || typeof parsed.fields !== "object" ||
+      typeof parsed.done !== "object" || Array.isArray(parsed.fields) || Array.isArray(parsed.done)) {
+    return json({ error: "Invalid progress" }, 400);
+  }
+  const state = sanitise(parsed);
+  const old = current.fields;
+  const fields = state.fields;
+  if (current.credentialV1) {
+    if (old.capi) return json({ error: "Contact support" }, 409);
+    state.credentialV1 = current.credentialV1;
+    delete fields.capi;
+  } else if (old.capi) fields.capi = old.capi;
+  else if (!fields.capi?.trim() || fields.capi === SAVED) delete fields.capi;
+  else if (parsed.fields.capi.length > MAX_FIELD_CHARS) return json({ error: "Value too long" }, 400);
+
+  if (old.sig_at || old.sig_name) {
+    for (const key of ["sig_at", "sig_name"]) {
+      if (key in old) fields[key] = old[key]!;
+      else delete fields[key];
     }
-
-    const state = sanitise(parsed);
+  } else if (fields.sig_name?.trim() && fields.sig_at) {
+    fields.sig_at = new Date().toISOString();
+  } else {
+    delete fields.sig_name;
+    delete fields.sig_at;
+  }
+  if (fields.sig_at) state.done.contract = true;
+  protect(state, pathname);
+  // Never turn a stale read or a concurrent first save into an unconditional overwrite.
+  if (found && !found.blob.etag) return json({ error: "Reload required" }, 409);
+  try {
     await put(pathname, JSON.stringify(state), {
       access: "private",
-      allowOverwrite: true,
+      ...(found ? { ifMatch: found.blob.etag } : { allowOverwrite: false }),
       addRandomSuffix: false,
       contentType: "application/json",
-      // Lowest the platform allows. The value is read through useCache:false
-      // anyway, but a long cache here would be actively misleading.
       cacheControlMaxAge: 60,
     });
-    return json(state);
+  } catch (err) {
+    if (!found || err instanceof BlobPreconditionFailedError) {
+      return json({ error: "Reload and try again" }, 409);
+    }
+    throw err;
   }
-
-  return json({ error: "method not allowed" }, 405);
+  return progress(state);
 }
 
-export const GET = handler;
-export const PUT = handler;
+const SAVED = "Saved";
+function progress(state: PageState) {
+  const fields = { ...state.fields };
+  if (state.credentialV1 || fields.capi) fields.capi = SAVED;
+  return json({ done: state.done, fields });
+}
+
+async function serve(req: Request) {
+  try {
+    return await handler(req);
+  } catch {
+    return json({ error: "Progress unavailable" }, 503);
+  }
+}
+
+export const GET = serve;
+export const PUT = serve;
+export const POST = serve;

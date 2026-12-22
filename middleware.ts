@@ -12,7 +12,7 @@ import { next } from "@vercel/edge";
  * is not stored client-side either.
  *
  * NOTE: this does NOT cover /api/*. Vercel matches middleware by path, and the
- * API routes are deliberately excluded — /api/state is public by design, and
+ * API routes are deliberately excluded. Each handler checks access and
  * /api/remove-page re-checks this same cookie itself.
  *
  * Fails CLOSED: with LIBRARY_PASSWORD unset, nothing is served.
